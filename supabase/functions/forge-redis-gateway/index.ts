@@ -1,21 +1,59 @@
 import { withSupabase } from "npm:@supabase/server@1.9.2";
 
 type Operation = "set" | "get" | "del" | "ttl" | "ping";
+const MAX_REQUEST_BYTES = 8 * 1024;
 
-const json = (body: Record<string, unknown>, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-    },
-  });
+const json = (body: Record<string, unknown>, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  },
+});
 
 function validKey(value: unknown): value is string {
   return typeof value === "string" &&
     value.length > 0 &&
     value.length <= 128 &&
     /^[A-Za-z0-9:_-]+$/.test(value);
+}
+
+async function readBoundedBody(request: Request): Promise<Uint8Array> {
+  if (!request.body) return new Uint8Array();
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_REQUEST_BYTES) {
+        const error = new Error("request_too_large");
+        error.name = "RequestTooLargeError";
+        // Cancellation is best-effort: a failing underlying cancel hook must
+        // not turn a known oversized body into a generic invalid_json response.
+        try {
+          await reader.cancel();
+        } catch {
+          // The request is already rejected; do not mask the size-limit error.
+        }
+        throw error;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
 }
 
 export default {
@@ -57,12 +95,17 @@ export default {
 
     let input: Record<string, unknown>;
     try {
-      const raw = await req.text();
-      if (raw.length > 8192) {
+      const bytes = await readBoundedBody(req);
+      const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return json({ ok: false, error: "invalid_request_body" }, 400);
+      }
+      input = parsed as Record<string, unknown>;
+    } catch (error) {
+      if (error instanceof Error && error.name === "RequestTooLargeError") {
         return json({ ok: false, error: "request_too_large" }, 413);
       }
-      input = JSON.parse(raw);
-    } catch {
       return json({ ok: false, error: "invalid_json" }, 400);
     }
 
