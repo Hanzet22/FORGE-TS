@@ -30,9 +30,15 @@ async function readBoundedBody(request: Request): Promise<Uint8Array> {
       if (done) break;
       total += value.byteLength;
       if (total > MAX_REQUEST_BYTES) {
-        await reader.cancel();
         const error = new Error("request_too_large");
         error.name = "RequestTooLargeError";
+        // Cancellation is best-effort: a failing underlying cancel hook must
+        // not turn a known oversized body into a generic invalid_json response.
+        try {
+          await reader.cancel();
+        } catch {
+          // The request is already rejected; do not mask the size-limit error.
+        }
         throw error;
       }
       chunks.push(value);
