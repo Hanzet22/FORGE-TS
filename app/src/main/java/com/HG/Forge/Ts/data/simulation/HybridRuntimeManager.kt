@@ -210,6 +210,8 @@ class HybridRuntimeManager(
             }
             registry.recordEvent("Startup recovery inspection completed.")
             RuntimeOperationResult(true, "Persistent registry loaded. Previous active sessions require manual recovery; no runtime was restarted.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             RuntimeOperationResult(false, error.message ?: "Registry initialization failed.")
         }
@@ -273,6 +275,8 @@ class HybridRuntimeManager(
             synchronized(this@HybridRuntimeManager) { prepared += id }
             registry.write(id, states.getValue(id), true)
             RuntimeOperationResult(true, "Private workspace prepared and registry persisted. Runtime remains ${states.getValue(id)}; no process was launched.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             RuntimeOperationResult(false, error.message ?: "Workspace preparation failed.")
         }
@@ -295,6 +299,8 @@ class HybridRuntimeManager(
             synchronized(this@HybridRuntimeManager) { preparedProotInstances += distribution }
             registry.writeProotInstance(distribution, prootInstanceStates.getValue(distribution), true)
             RuntimeOperationResult(true, "${distribution.name} workspace prepared under the existing proot/ root.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             RuntimeOperationResult(false, error.message ?: "PRoot instance workspace preparation failed.")
         }
