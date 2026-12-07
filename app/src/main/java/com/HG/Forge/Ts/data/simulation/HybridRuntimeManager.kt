@@ -116,6 +116,15 @@ private class RuntimeRegistryStore(private val context: Context) {
         context.runtimeRegistryDataStore.data.first()[stringPreferencesKey("manager.last_event")]
 }
 
+private suspend fun <T> runCatchingCancellable(block: suspend () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Result.failure(error)
+    }
+
 class HybridRuntimeManager(
     context: Context,
     private val adapterRegistry: RuntimeExecutionAdapterRegistry = RuntimeExecutionAdapterRegistry.androidDefault(context)
@@ -362,7 +371,7 @@ class HybridRuntimeManager(
         val adapterObservation = foundation.capabilities.executionAdapters[id]
         if (adapterObservation?.status != RuntimeCapabilityStatus.AVAILABLE) return RuntimeOperationResult(false, "Runtime adapter is not reported as registered. No process was launched.")
         val request = RuntimeAdapterStartRequest(id, distribution?.directoryName, workspace.absolutePath)
-        val capability = runCatching { adapter.inspect(request) }.getOrElse {
+        val capability = runCatchingCancellable { adapter.inspect(request) }.getOrElse {
             return RuntimeOperationResult(false, "Adapter capability inspection failed: ${it.message ?: "unknown error"}.")
         }
         if (!capability.available) return RuntimeOperationResult(false, "Adapter unavailable: ${capability.detail}")
@@ -370,7 +379,7 @@ class HybridRuntimeManager(
         val startedAt = SystemClock.elapsedRealtime()
         ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.requested", traceId = traceId)
         setRuntimeState(id, distribution, RuntimeLifecycleState.STARTING, traceId)
-        val result = runCatching { adapter.start(request) }.getOrElse {
+        val result = runCatchingCancellable { adapter.start(request) }.getOrElse {
             setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
             ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.start.failed", it, traceId)
             ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
@@ -409,7 +418,7 @@ class HybridRuntimeManager(
             distribution.directoryName,
             workspace.absolutePath
         )
-        return runCatching { adapter.writeInteractiveBytes(request, input) }.getOrElse {
+        return runCatchingCancellable { adapter.writeInteractiveBytes(request, input) }.getOrElse {
             RuntimeInteractiveResult(false, message = it.message ?: "Terminal input failed.")
         }
     }
@@ -432,7 +441,7 @@ class HybridRuntimeManager(
         val adapter = adapterRegistry.find(RuntimeEnvironmentId.XFCE_PROOT)
             ?: return RuntimeInteractiveResult(false, message = "No PRoot adapter is registered.")
         val request = RuntimeAdapterStartRequest(RuntimeEnvironmentId.XFCE_PROOT, distribution.directoryName, workspace.absolutePath)
-        return runCatching { adapter.resizeInteractive(request, rows, columns) }.getOrElse {
+        return runCatchingCancellable { adapter.resizeInteractive(request, rows, columns) }.getOrElse {
             RuntimeInteractiveResult(false, message = it.message ?: "Terminal resize failed.")
         }
     }
@@ -693,7 +702,7 @@ echo "FORGE_VNC_STOP_REQUESTED"
         val startedAt = SystemClock.elapsedRealtime()
         ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.requested", traceId = traceId)
         setRuntimeState(id, distribution, RuntimeLifecycleState.STOPPING, traceId)
-        val result = runCatching { adapter.stop(request) }.getOrElse {
+        val result = runCatchingCancellable { adapter.stop(request) }.getOrElse {
             setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
             ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.stop.failed", it, traceId)
             ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
