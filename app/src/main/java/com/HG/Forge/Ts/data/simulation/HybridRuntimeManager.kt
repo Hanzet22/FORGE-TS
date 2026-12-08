@@ -364,7 +364,7 @@ class HybridRuntimeManager(
             else distribution in preparedProotInstances && isSafeDirectory(workspace, root)
         if (!workspaceReady) return RuntimeOperationResult(false, "The selected runtime workspace is not prepared and verified.")
         val adapter = adapterRegistry.find(id) ?: return RuntimeOperationResult(false, "No execution adapter is registered for $id. No process was launched.")
-        val foundation = runCatching { foundationSupervisor.inspect(adapterRegistry) }.getOrElse {
+        val foundation = runCatchingCancellable { foundationSupervisor.inspect(adapterRegistry) }.getOrElse {
             return RuntimeOperationResult(false, "Runtime foundation inspection failed: ${it.message ?: "unknown error"}.")
         }
         if (foundation.status != RuntimeFoundationStatus.READY) return RuntimeOperationResult(false, "Runtime foundation is ${foundation.status}; Android compatibility or app-private foundation storage is not ready. No process was launched.")
