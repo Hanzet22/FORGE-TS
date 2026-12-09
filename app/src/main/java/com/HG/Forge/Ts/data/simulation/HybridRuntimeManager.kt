@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -379,11 +380,18 @@ class HybridRuntimeManager(
         val startedAt = SystemClock.elapsedRealtime()
         ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.requested", traceId = traceId)
         setRuntimeState(id, distribution, RuntimeLifecycleState.STARTING, traceId)
-        val result = runCatchingCancellable { adapter.start(request) }.getOrElse {
-            setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
-            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.start.failed", it, traceId)
-            ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
-            return RuntimeOperationResult(false, "Adapter start failed: ${it.message ?: "unknown error"}.")
+        val result = try {
+            runCatchingCancellable { adapter.start(request) }.getOrElse {
+                setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
+                ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.start.failed", it, traceId)
+                ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
+                return RuntimeOperationResult(false, "Adapter start failed: ${it.message ?: "unknown error"}.")
+            }
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                runCatching { setRuntimeState(id, distribution, RuntimeLifecycleState.RECOVERY_REQUIRED, traceId) }
+            }
+            throw cancelled
         }
         val outcome = when {
             result.accepted && result.confirmedRunning -> { setRuntimeState(id, distribution, RuntimeLifecycleState.RUNNING, traceId); RuntimeOperationResult(true, result.message) }
@@ -702,11 +710,18 @@ echo "FORGE_VNC_STOP_REQUESTED"
         val startedAt = SystemClock.elapsedRealtime()
         ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.requested", traceId = traceId)
         setRuntimeState(id, distribution, RuntimeLifecycleState.STOPPING, traceId)
-        val result = runCatchingCancellable { adapter.stop(request) }.getOrElse {
-            setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
-            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.stop.failed", it, traceId)
-            ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
-            return RuntimeOperationResult(false, "Adapter stop failed: " + (it.message ?: "unknown error") + ".")
+        val result = try {
+            runCatchingCancellable { adapter.stop(request) }.getOrElse {
+                setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
+                ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.stop.failed", it, traceId)
+                ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
+                return RuntimeOperationResult(false, "Adapter stop failed: " + (it.message ?: "unknown error") + ".")
+            }
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                runCatching { setRuntimeState(id, distribution, RuntimeLifecycleState.RECOVERY_REQUIRED, traceId) }
+            }
+            throw cancelled
         }
         val next = if (result.stopped) RuntimeLifecycleState.STOPPED else RuntimeLifecycleState.FAILED
         setRuntimeState(id, distribution, next, traceId)
