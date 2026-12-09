@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -116,6 +117,15 @@ private class RuntimeRegistryStore(private val context: Context) {
         context.runtimeRegistryDataStore.data.first()[stringPreferencesKey("manager.last_event")]
 }
 
+private suspend fun <T> runCatchingCancellable(block: suspend () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Result.failure(error)
+    }
+
 class HybridRuntimeManager(
     context: Context,
     private val adapterRegistry: RuntimeExecutionAdapterRegistry = RuntimeExecutionAdapterRegistry.androidDefault(context)
@@ -210,6 +220,8 @@ class HybridRuntimeManager(
             }
             registry.recordEvent("Startup recovery inspection completed.")
             RuntimeOperationResult(true, "Persistent registry loaded. Previous active sessions require manual recovery; no runtime was restarted.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             RuntimeOperationResult(false, error.message ?: "Registry initialization failed.")
         }
@@ -273,6 +285,8 @@ class HybridRuntimeManager(
             synchronized(this@HybridRuntimeManager) { prepared += id }
             registry.write(id, states.getValue(id), true)
             RuntimeOperationResult(true, "Private workspace prepared and registry persisted. Runtime remains ${states.getValue(id)}; no process was launched.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             RuntimeOperationResult(false, error.message ?: "Workspace preparation failed.")
         }
@@ -295,6 +309,8 @@ class HybridRuntimeManager(
             synchronized(this@HybridRuntimeManager) { preparedProotInstances += distribution }
             registry.writeProotInstance(distribution, prootInstanceStates.getValue(distribution), true)
             RuntimeOperationResult(true, "${distribution.name} workspace prepared under the existing proot/ root.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             RuntimeOperationResult(false, error.message ?: "PRoot instance workspace preparation failed.")
         }
@@ -349,14 +365,14 @@ class HybridRuntimeManager(
             else distribution in preparedProotInstances && isSafeDirectory(workspace, root)
         if (!workspaceReady) return RuntimeOperationResult(false, "The selected runtime workspace is not prepared and verified.")
         val adapter = adapterRegistry.find(id) ?: return RuntimeOperationResult(false, "No execution adapter is registered for $id. No process was launched.")
-        val foundation = runCatching { foundationSupervisor.inspect(adapterRegistry) }.getOrElse {
+        val foundation = runCatchingCancellable { foundationSupervisor.inspect(adapterRegistry) }.getOrElse {
             return RuntimeOperationResult(false, "Runtime foundation inspection failed: ${it.message ?: "unknown error"}.")
         }
         if (foundation.status != RuntimeFoundationStatus.READY) return RuntimeOperationResult(false, "Runtime foundation is ${foundation.status}; Android compatibility or app-private foundation storage is not ready. No process was launched.")
         val adapterObservation = foundation.capabilities.executionAdapters[id]
         if (adapterObservation?.status != RuntimeCapabilityStatus.AVAILABLE) return RuntimeOperationResult(false, "Runtime adapter is not reported as registered. No process was launched.")
         val request = RuntimeAdapterStartRequest(id, distribution?.directoryName, workspace.absolutePath)
-        val capability = runCatching { adapter.inspect(request) }.getOrElse {
+        val capability = runCatchingCancellable { adapter.inspect(request) }.getOrElse {
             return RuntimeOperationResult(false, "Adapter capability inspection failed: ${it.message ?: "unknown error"}.")
         }
         if (!capability.available) return RuntimeOperationResult(false, "Adapter unavailable: ${capability.detail}")
@@ -364,11 +380,18 @@ class HybridRuntimeManager(
         val startedAt = SystemClock.elapsedRealtime()
         ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.requested", traceId = traceId)
         setRuntimeState(id, distribution, RuntimeLifecycleState.STARTING, traceId)
-        val result = runCatching { adapter.start(request) }.getOrElse {
-            setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
-            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.start.failed", it, traceId)
-            ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
-            return RuntimeOperationResult(false, "Adapter start failed: ${it.message ?: "unknown error"}.")
+        val result = try {
+            runCatchingCancellable { adapter.start(request) }.getOrElse {
+                setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
+                ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.start.failed", it, traceId)
+                ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
+                return RuntimeOperationResult(false, "Adapter start failed: ${it.message ?: "unknown error"}.")
+            }
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                runCatching { setRuntimeState(id, distribution, RuntimeLifecycleState.RECOVERY_REQUIRED, traceId) }
+            }
+            throw cancelled
         }
         val outcome = when {
             result.accepted && result.confirmedRunning -> { setRuntimeState(id, distribution, RuntimeLifecycleState.RUNNING, traceId); RuntimeOperationResult(true, result.message) }
@@ -403,7 +426,7 @@ class HybridRuntimeManager(
             distribution.directoryName,
             workspace.absolutePath
         )
-        return runCatching { adapter.writeInteractiveBytes(request, input) }.getOrElse {
+        return runCatchingCancellable { adapter.writeInteractiveBytes(request, input) }.getOrElse {
             RuntimeInteractiveResult(false, message = it.message ?: "Terminal input failed.")
         }
     }
@@ -426,7 +449,7 @@ class HybridRuntimeManager(
         val adapter = adapterRegistry.find(RuntimeEnvironmentId.XFCE_PROOT)
             ?: return RuntimeInteractiveResult(false, message = "No PRoot adapter is registered.")
         val request = RuntimeAdapterStartRequest(RuntimeEnvironmentId.XFCE_PROOT, distribution.directoryName, workspace.absolutePath)
-        return runCatching { adapter.resizeInteractive(request, rows, columns) }.getOrElse {
+        return runCatchingCancellable { adapter.resizeInteractive(request, rows, columns) }.getOrElse {
             RuntimeInteractiveResult(false, message = it.message ?: "Terminal resize failed.")
         }
     }
@@ -687,11 +710,18 @@ echo "FORGE_VNC_STOP_REQUESTED"
         val startedAt = SystemClock.elapsedRealtime()
         ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.requested", traceId = traceId)
         setRuntimeState(id, distribution, RuntimeLifecycleState.STOPPING, traceId)
-        val result = runCatching { adapter.stop(request) }.getOrElse {
-            setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
-            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.stop.failed", it, traceId)
-            ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
-            return RuntimeOperationResult(false, "Adapter stop failed: " + (it.message ?: "unknown error") + ".")
+        val result = try {
+            runCatchingCancellable { adapter.stop(request) }.getOrElse {
+                setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
+                ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.stop.failed", it, traceId)
+                ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
+                return RuntimeOperationResult(false, "Adapter stop failed: " + (it.message ?: "unknown error") + ".")
+            }
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                runCatching { setRuntimeState(id, distribution, RuntimeLifecycleState.RECOVERY_REQUIRED, traceId) }
+            }
+            throw cancelled
         }
         val next = if (result.stopped) RuntimeLifecycleState.STOPPED else RuntimeLifecycleState.FAILED
         setRuntimeState(id, distribution, next, traceId)
