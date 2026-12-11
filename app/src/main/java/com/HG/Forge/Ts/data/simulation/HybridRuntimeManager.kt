@@ -210,6 +210,8 @@ class HybridRuntimeManager(
             }
             registry.recordEvent("Startup recovery inspection completed.")
             RuntimeOperationResult(true, "Persistent registry loaded. Previous active sessions require manual recovery; no runtime was restarted.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             RuntimeOperationResult(false, error.message ?: "Registry initialization failed.")
         }
