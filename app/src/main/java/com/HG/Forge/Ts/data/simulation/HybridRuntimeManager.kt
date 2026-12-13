@@ -210,6 +210,8 @@ class HybridRuntimeManager(
             }
             registry.recordEvent("Startup recovery inspection completed.")
             RuntimeOperationResult(true, "Persistent registry loaded. Previous active sessions require manual recovery; no runtime was restarted.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             RuntimeOperationResult(false, error.message ?: "Registry initialization failed.")
         }
@@ -364,11 +366,15 @@ class HybridRuntimeManager(
         val startedAt = SystemClock.elapsedRealtime()
         ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.requested", traceId = traceId)
         setRuntimeState(id, distribution, RuntimeLifecycleState.STARTING, traceId)
-        val result = runCatching { adapter.start(request) }.getOrElse {
+        val result = try {
+            adapter.start(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
             setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
-            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.start.failed", it, traceId)
+            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.start.failed", error, traceId)
             ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
-            return RuntimeOperationResult(false, "Adapter start failed: ${it.message ?: "unknown error"}.")
+            return RuntimeOperationResult(false, "Adapter start failed: ${error.message ?: "unknown error"}.")
         }
         val outcome = when {
             result.accepted && result.confirmedRunning -> { setRuntimeState(id, distribution, RuntimeLifecycleState.RUNNING, traceId); RuntimeOperationResult(true, result.message) }
@@ -687,11 +693,15 @@ echo "FORGE_VNC_STOP_REQUESTED"
         val startedAt = SystemClock.elapsedRealtime()
         ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.requested", traceId = traceId)
         setRuntimeState(id, distribution, RuntimeLifecycleState.STOPPING, traceId)
-        val result = runCatching { adapter.stop(request) }.getOrElse {
+        val result = try {
+            adapter.stop(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
             setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
-            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.stop.failed", it, traceId)
+            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.stop.failed", error, traceId)
             ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
-            return RuntimeOperationResult(false, "Adapter stop failed: " + (it.message ?: "unknown error") + ".")
+            return RuntimeOperationResult(false, "Adapter stop failed: " + (error.message ?: "unknown error") + ".")
         }
         val next = if (result.stopped) RuntimeLifecycleState.STOPPED else RuntimeLifecycleState.FAILED
         setRuntimeState(id, distribution, next, traceId)
