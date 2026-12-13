@@ -366,7 +366,11 @@ class HybridRuntimeManager(
         val startedAt = SystemClock.elapsedRealtime()
         ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.requested", traceId = traceId)
         setRuntimeState(id, distribution, RuntimeLifecycleState.STARTING, traceId)
-        val result = runCatching { adapter.start(request) }.getOrElse {
+        val result = try {
+            adapter.start(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
             setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
             ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.start.failed", it, traceId)
             ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
@@ -689,7 +693,11 @@ echo "FORGE_VNC_STOP_REQUESTED"
         val startedAt = SystemClock.elapsedRealtime()
         ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.requested", traceId = traceId)
         setRuntimeState(id, distribution, RuntimeLifecycleState.STOPPING, traceId)
-        val result = runCatching { adapter.stop(request) }.getOrElse {
+        val result = try {
+            adapter.stop(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
             setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
             ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.stop.failed", it, traceId)
             ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
