@@ -372,7 +372,7 @@ class HybridRuntimeManager(
             throw cancelled
         } catch (error: Exception) {
             setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
-            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.start.failed", it, traceId)
+            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.start.failed", error, traceId)
             ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.start.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
             return RuntimeOperationResult(false, "Adapter start failed: ${it.message ?: "unknown error"}.")
         }
@@ -699,7 +699,7 @@ echo "FORGE_VNC_STOP_REQUESTED"
             throw cancelled
         } catch (error: Exception) {
             setRuntimeState(id, distribution, RuntimeLifecycleState.FAILED, traceId)
-            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.stop.failed", it, traceId)
+            ForgeDiagnostics.log(appContext, "ERROR", "Runtime", "runtime.stop.failed", error, traceId)
             ForgeDiagnostics.log(appContext, "INFO", "Runtime", "runtime.stop.duration_${(SystemClock.elapsedRealtime() - startedAt).coerceAtMost(600000)}ms", traceId = traceId)
             return RuntimeOperationResult(false, "Adapter stop failed: " + (it.message ?: "unknown error") + ".")
         }
