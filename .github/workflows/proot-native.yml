@@ -19,7 +19,7 @@ concurrency:
 jobs:
   build-arm64:
     permissions:
-      contents: write
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -43,7 +43,36 @@ jobs:
       - name: Build pinned PRoot and loader
         run: bash scripts/native/build-proot-runtime.sh
 
-      - name: Bundle ARM64 PRoot payload into Android jniLibs
+      - name: Upload native runtime artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: forge-ts-proot-native-arm64
+          path: build/proot-native/artifact/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-arm64:
+    if: github.ref == 'refs/heads/main'
+    needs: build-arm64
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Download verified build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: forge-ts-proot-native-arm64
+          path: build/proot-native/artifact
+
+      - name: Publish ARM64 PRoot payload
         shell: bash
         run: |
           set -euo pipefail
@@ -61,17 +90,7 @@ jobs:
             echo "Bundled PRoot payload is already current."
           else
             git commit -m "build(workstation): bundle verified ARM64 PRoot runtime"
-            # Rebase the generated artifact commit onto the latest main so a
-            # concurrent documentation or source commit cannot drop this build.
             git fetch origin main
             git rebase origin/main
             git push origin HEAD:main
           fi
-
-      - name: Upload native runtime artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: forge-ts-proot-native-arm64
-          path: build/proot-native/artifact/
-          if-no-files-found: error
-          retention-days: 14
