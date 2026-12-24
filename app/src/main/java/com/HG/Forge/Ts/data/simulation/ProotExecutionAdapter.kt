@@ -275,10 +275,10 @@ class ProotExecutionAdapter(context: Context) : RuntimeExecutionAdapter {
                     process.destroyForcibly()
                     runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }
                 }
-                val partial = runCatching { outputFile.takeIf { it.isFile }?.readText()?.take(32768) ?: "" }.getOrDefault("")
+                val partial = runCatching { readBoundedOutput(outputFile) }.getOrDefault("")
                 return@withContext RuntimeCommandResult(false, null, partial, "Guest command timed out after $timeoutSeconds seconds.")
             }
-            val output = runCatching { outputFile.takeIf { it.isFile }?.readText()?.take(32768) ?: "" }.getOrDefault("")
+            val output = runCatching { readBoundedOutput(outputFile) }.getOrDefault("")
             val code = process.exitValue()
             RuntimeCommandResult(true, code, output, if (code == 0) "Guest command completed." else "Guest command exited with code $code.")
         } finally {
@@ -412,6 +412,22 @@ class ProotExecutionAdapter(context: Context) : RuntimeExecutionAdapter {
                     else "Native PTY session could not be closed; manual recovery is required.")
             }
         }
+
+    /** Read at most the same 32 KiB-character result limit without loading an
+     * arbitrarily large command-output file into memory first.
+     */
+    private fun readBoundedOutput(file: File, maxChars: Int = 32768): String = runCatching {
+        file.reader().use { reader ->
+            val result = StringBuilder(minOf(maxChars, 4096))
+            val buffer = CharArray(4096)
+            while (result.length < maxChars) {
+                val count = reader.read(buffer, 0, minOf(buffer.size, maxChars - result.length))
+                if (count <= 0) break
+                result.append(buffer, 0, count)
+            }
+            result.toString()
+        }
+    }.getOrDefault("")
 
     private data class Paths(
         val root: File,
