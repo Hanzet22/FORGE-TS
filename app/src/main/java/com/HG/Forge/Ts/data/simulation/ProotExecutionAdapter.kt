@@ -80,25 +80,33 @@ class ProotExecutionAdapter(context: Context) : RuntimeExecutionAdapter {
                 return@withContext RuntimeAdapterCapability(false,
                     "Rootfs has no readable executable guest shell at /bin/sh or /usr/bin/sh, or its symlink chain is invalid.")
             }
-            val probeLog = File(logs, "ptrace-probe.log")
-            val process = runCatching {
-                ProcessBuilder(command(engine, root, listOf("/bin/sh", "-c", "exit 0")))
-                    .directory(root).redirectErrorStream(true).redirectOutput(probeLog)
-                    .apply { environment().clear(); environment().putAll(environment(loader, tmp)) }.start()
-            }.getOrElse {
-                return@withContext RuntimeAdapterCapability(false,
-                    "PRoot disposable-child probe could not launch: " + (it.message ?: "unknown error"))
+            val probeLog = runCatching { File.createTempFile("ptrace-probe-", ".log", tmp) }.getOrNull()
+                ?: return@withContext RuntimeAdapterCapability(false, "Could not create a private temporary probe output file.")
+            try {
+                val process = runCatching {
+                    ProcessBuilder(command(engine, root, listOf("/bin/sh", "-c", "exit 0")))
+                        .directory(root).redirectErrorStream(true).redirectOutput(probeLog)
+                        .apply { environment().clear(); environment().putAll(environment(loader, tmp)) }.start()
+                }.getOrElse {
+                    return@withContext RuntimeAdapterCapability(false,
+                        "PRoot disposable-child probe could not launch: " + (it.message ?: "unknown error"))
+                }
+                val completed = runCatching { process.waitFor(8, TimeUnit.SECONDS) }.getOrDefault(false)
+                if (!completed) {
+                    process.destroy()
+                    if (!runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                        process.destroyForcibly()
+                        runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }
+                    }
+                    return@withContext RuntimeAdapterCapability(false, "PRoot disposable-child probe timed out; ptrace is not confirmed.")
+                }
+                if (process.exitValue() != 0) {
+                    return@withContext RuntimeAdapterCapability(false, "PRoot probe exited " + process.exitValue() + ".")
+                }
+                RuntimeAdapterCapability(true, "PRoot engine, loader, rootfs shell, ptrace probe and native PTY library are available.")
+            } finally {
+                runCatching { probeLog.delete() }
             }
-            val completed = runCatching { process.waitFor(8, TimeUnit.SECONDS) }.getOrDefault(false)
-            if (!completed) {
-                process.destroy()
-                if (!runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) process.destroyForcibly()
-                return@withContext RuntimeAdapterCapability(false, "PRoot disposable-child probe timed out; ptrace is not confirmed.")
-            }
-            if (process.exitValue() != 0) {
-                return@withContext RuntimeAdapterCapability(false, "PRoot probe exited " + process.exitValue() + "; inspect ptrace-probe.log.")
-            }
-            RuntimeAdapterCapability(true, "PRoot engine, loader, rootfs shell, ptrace probe and native PTY library are available.")
         }
 
     override suspend fun start(request: RuntimeAdapterStartRequest): RuntimeAdapterStartResult =
@@ -246,28 +254,37 @@ class ProotExecutionAdapter(context: Context) : RuntimeExecutionAdapter {
         }
         val paths = resolvePaths(request)
             ?: return@withContext RuntimeCommandResult(false, null, "", "PRoot engine, loader, or selected rootfs is unavailable.")
-        val (root, engine, loader, logs, tmp) = paths
-        val outputFile = File(logs, "command-${System.currentTimeMillis()}.log")
-        val process = runCatching {
-            ProcessBuilder(command(engine, root, arguments))
-                .directory(root)
-                .redirectErrorStream(true)
-                .redirectOutput(outputFile)
-                .apply { environment().clear(); environment().putAll(environment(loader, tmp)) }
-                .start()
-        }.getOrElse {
-            return@withContext RuntimeCommandResult(false, null, "", "Guest command launch failed: ${it.message ?: "unknown error"}")
+        val (root, engine, loader, _, tmp) = paths
+        val outputFile = runCatching { File.createTempFile("forge-command-", ".log", tmp) }.getOrNull()
+            ?: return@withContext RuntimeCommandResult(false, null, "", "Could not create a private temporary command output file.")
+        try {
+            val process = runCatching {
+                ProcessBuilder(command(engine, root, arguments))
+                    .directory(root)
+                    .redirectErrorStream(true)
+                    .redirectOutput(outputFile)
+                    .apply { environment().clear(); environment().putAll(environment(loader, tmp)) }
+                    .start()
+            }.getOrElse {
+                return@withContext RuntimeCommandResult(false, null, "", "Guest command launch failed: ${it.message ?: "unknown error"}")
+            }
+            val completed = runCatching { process.waitFor(timeoutSeconds, TimeUnit.SECONDS) }.getOrDefault(false)
+            if (!completed) {
+                process.destroy()
+                if (!runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                    process.destroyForcibly()
+                    runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }
+                }
+                val partial = runCatching { readBoundedOutput(outputFile) }.getOrDefault("")
+                return@withContext RuntimeCommandResult(false, null, partial, "Guest command timed out after $timeoutSeconds seconds.")
+            }
+            val output = runCatching { readBoundedOutput(outputFile) }.getOrDefault("")
+            val code = process.exitValue()
+            RuntimeCommandResult(true, code, output, if (code == 0) "Guest command completed." else "Guest command exited with code $code.")
+        } finally {
+            // Command output can contain user data; never retain it in the distro workspace.
+            runCatching { outputFile.delete() }
         }
-        val completed = runCatching { process.waitFor(timeoutSeconds, TimeUnit.SECONDS) }.getOrDefault(false)
-        if (!completed) {
-            process.destroy()
-            if (!runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) process.destroyForcibly()
-            val partial = runCatching { outputFile.takeIf { it.isFile }?.readText()?.take(32768) ?: "" }.getOrDefault("")
-            return@withContext RuntimeCommandResult(false, null, partial, "Guest command timed out after $timeoutSeconds seconds.")
-        }
-        val output = runCatching { outputFile.takeIf { it.isFile }?.readText()?.take(32768) ?: "" }.getOrDefault("")
-        val code = process.exitValue()
-        RuntimeCommandResult(true, code, output, if (code == 0) "Guest command completed." else "Guest command exited with code $code.")
     }
 
     override suspend fun writeInteractive(request: RuntimeAdapterStartRequest, input: String): RuntimeInteractiveResult =
@@ -395,6 +412,22 @@ class ProotExecutionAdapter(context: Context) : RuntimeExecutionAdapter {
                     else "Native PTY session could not be closed; manual recovery is required.")
             }
         }
+
+    /** Read at most the same 32 KiB-character result limit without loading an
+     * arbitrarily large command-output file into memory first.
+     */
+    private fun readBoundedOutput(file: File, maxChars: Int = 32768): String = runCatching {
+        file.reader().use { reader ->
+            val result = StringBuilder(minOf(maxChars, 4096))
+            val buffer = CharArray(4096)
+            while (result.length < maxChars) {
+                val count = reader.read(buffer, 0, minOf(buffer.size, maxChars - result.length))
+                if (count <= 0) break
+                result.append(buffer, 0, count)
+            }
+            result.toString()
+        }
+    }.getOrDefault("")
 
     private data class Paths(
         val root: File,
